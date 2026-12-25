@@ -465,11 +465,92 @@ def _launch_browser_cmd(cmd: list[str], *, wait_timeout: float = 0.5) -> bool:
     return rc == 0
 
 
+# A desktop file name such as `google-chrome.desktop`. No slash, and it can't start with `-`,
+# so it can't point outside the applications folders or pass as an option to the launcher.
+_DESKTOP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.desktop")
+_BROWSER_LOOKUPS = (
+    ("xdg-settings", "get", "default-web-browser"),
+    ("xdg-mime", "query", "default", "x-scheme-handler/https"),
+    ("xdg-mime", "query", "default", "x-scheme-handler/http"),
+)
+# Searched after $XDG_DATA_HOME and $XDG_DATA_DIRS, which may leave these out.
+_EXTRA_APPLICATION_ROOTS = (
+    "/var/lib/snapd/desktop",
+    "/var/lib/flatpak/exports/share",
+    "~/.local/share/flatpak/exports/share",
+)
+
+
+def _find_desktop_file(desktop_id: str) -> Path | None:
+    """Locate an installed desktop file the way the desktop does: the user's folder, then the rest.
+
+    Relative folders are skipped, as the XDG spec says.
+    """
+    home_share = os.environ.get("XDG_DATA_HOME") or "~/.local/share"
+    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    for root in (home_share, *data_dirs.split(":"), *_EXTRA_APPLICATION_ROOTS):
+        folder = Path(root).expanduser()
+        if not root or not folder.is_absolute():
+            continue
+        candidate = folder / "applications" / desktop_id
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _default_browser_desktop_file() -> tuple[str, Path] | None:
+    """The desktop file name and path of the user's default web browser, or None.
+
+    Each lookup is tried in turn and the first answer that names an installed browser wins, so
+    a stale or unusable answer doesn't hide a good one.
+    """
+    for cmd in _BROWSER_LOOKUPS:
+        try:
+            done = subprocess.run(
+                list(cmd), capture_output=True, text=True, timeout=2.0, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode != 0:
+            continue
+        desktop_id = (done.stdout.strip().splitlines() or [""])[0].strip()
+        if not _DESKTOP_ID.fullmatch(desktop_id):
+            continue
+        if (desktop_file := _find_desktop_file(desktop_id)) is not None:
+            return desktop_id, desktop_file
+    return None
+
+
+def _open_in_default_web_browser(target_uri: str) -> bool:
+    """Open `target_uri` with the default web browser, whatever app is set for `text/html`.
+
+    `xdg-open` picks the app for a local `.html` file by its file type, and that can be a
+    different app from the default web browser (issue #350). Returns False, so the caller can
+    fall back to `xdg-open`, when the browser or a launcher can't be found or the launch fails.
+    """
+    browser = _default_browser_desktop_file()
+    if browser is None:
+        return False
+    desktop_id, desktop_file = browser
+    if shutil.which("gio"):
+        cmd = ["gio", "launch", str(desktop_file), target_uri]
+    elif shutil.which("gtk-launch"):
+        cmd = ["gtk-launch", desktop_id, target_uri]
+    else:
+        return False
+    try:
+        return _launch_browser_cmd(cmd)
+    except OSError as exc:
+        log.warning("Could not launch the default browser for %s: %s", desktop_id, exc)
+        return False
+
+
 def open_in_browser(path_or_url: Path | str) -> bool:
     """Open a local handoff HTML file or URL in the user's default desktop browser.
 
     When passed a `Path` to a 0600 handoff file, argv only contains `file:///.../signin-<id>.html`
-    (never the one-time sign-in code).
+    (never the one-time sign-in code). On Linux a `file:` target goes to the default web browser
+    directly; the generic openers choose by file type and may pick another app.
     """
     target_uri = (
         path_or_url.resolve().as_uri() if isinstance(path_or_url, Path) else str(path_or_url)
@@ -479,6 +560,8 @@ def open_in_browser(path_or_url: Path | str) -> bool:
             return _launch_browser_cmd(["open", target_uri])
         if sys.platform == "win32":
             return bool(webbrowser.open(target_uri))
+        if target_uri.startswith("file:") and _open_in_default_web_browser(target_uri):
+            return True
         if shutil.which("xdg-open"):
             return _launch_browser_cmd(["xdg-open", target_uri])
         if shutil.which("gio"):

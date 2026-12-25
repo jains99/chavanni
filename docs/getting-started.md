@@ -24,7 +24,7 @@ Chavanni opens your normal web browser already signed in. A menu bar icon stays 
 - **Ubuntu 22.04+, Debian, Linux Mint (`.deb`):** download `Chavanni-<version>-linux-x86_64.deb` and double-click it to install graphically (or run `sudo apt install ./Chavanni-<version>-linux-x86_64.deb`).
 - **Other Linux distributions (portable `.tar.gz`):** download and extract `Chavanni-<version>-linux-x86_64.tar.gz`, then run `./install.sh` (installs under `~/.local/opt/chavanni` without sudo).
 
-Open **Chavanni** from your applications menu. It opens your browser already signed in and adds a system tray icon (or a compact control window when your desktop environment has no tray host).
+Open **Chavanni** from your applications menu. It opens your default web browser already signed in and adds a system tray icon (or a compact control window when your desktop environment has no tray host).
 
 - **Uninstalling:** remove the `chavanni` package (or run `~/.local/opt/chavanni/uninstall.sh` for the portable install). Uninstalling leaves `~/.local/share/chavanni` and `~/.config/chavanni` untouched and reminds you where they are.
 
