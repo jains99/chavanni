@@ -53,6 +53,17 @@ function installBrowserOpenStubs(temp: TempEnvironment): string {
     [
       "#!/bin/sh",
       'if [ "$1" = "open" ]; then printf \'%s\\n\' "$2" >> "$CHAVANNI_TEST_OPEN_LOG"; fi',
+      'if [ "$1" = "launch" ]; then printf \'%s\\n\' "$3" >> "$CHAVANNI_TEST_OPEN_LOG"; fi',
+      "exit 0",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  fs.writeFileSync(
+    path.join(binDir, "gtk-launch"),
+    [
+      "#!/bin/sh",
+      'printf \'%s\\n\' "$2" >> "$CHAVANNI_TEST_OPEN_LOG"',
       "exit 0",
       "",
     ].join("\n"),

@@ -476,25 +476,36 @@ _BROWSER_LOOKUPS = (
 # Searched after $XDG_DATA_HOME and $XDG_DATA_DIRS, which may leave these out.
 _EXTRA_APPLICATION_ROOTS = (
     "/var/lib/snapd/desktop",
-    "/var/lib/flatpak/exports/share",
     "~/.local/share/flatpak/exports/share",
+    "/var/lib/flatpak/exports/share",
 )
 
 
 def _find_desktop_file(desktop_id: str) -> Path | None:
     """Locate an installed desktop file the way the desktop does: the user's folder, then the rest.
 
-    Relative folders are skipped, as the XDG spec says.
+    Relative folders are skipped, as the XDG spec says, and so are folders that can't be read.
+    `~` is expanded only in our own defaults, not in the XDG variables.
     """
-    home_share = os.environ.get("XDG_DATA_HOME") or "~/.local/share"
+    home_share = os.environ.get("XDG_DATA_HOME")
     data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-    for root in (home_share, *data_dirs.split(":"), *_EXTRA_APPLICATION_ROOTS):
-        folder = Path(root).expanduser()
-        if not root or not folder.is_absolute():
+    roots = (
+        Path(home_share) if home_share else Path.home() / ".local/share",
+        *(Path(root) for root in data_dirs.split(":")),
+        *(
+            Path.home() / root.removeprefix("~/") if root.startswith("~/") else Path(root)
+            for root in _EXTRA_APPLICATION_ROOTS
+        ),
+    )
+    for folder in roots:
+        if not folder.is_absolute():
             continue
         candidate = folder / "applications" / desktop_id
-        if candidate.is_file():
-            return candidate
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
     return None
 
 
@@ -507,7 +518,12 @@ def _default_browser_desktop_file() -> tuple[str, Path] | None:
     for cmd in _BROWSER_LOOKUPS:
         try:
             done = subprocess.run(
-                list(cmd), capture_output=True, text=True, timeout=2.0, check=False
+                list(cmd),
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=2.0,
+                check=False,
             )
         except (OSError, subprocess.SubprocessError):
             continue
@@ -525,24 +541,26 @@ def _open_in_default_web_browser(target_uri: str) -> bool:
     """Open `target_uri` with the default web browser, whatever app is set for `text/html`.
 
     `xdg-open` picks the app for a local `.html` file by its file type, and that can be a
-    different app from the default web browser (issue #350). Returns False, so the caller can
-    fall back to `xdg-open`, when the browser or a launcher can't be found or the launch fails.
+    different app from the default web browser (issue #350). Tries `gio launch`, then
+    `gtk-launch`. Returns False, so the caller can fall back to `xdg-open`, when the browser or
+    a launcher can't be found or every launch fails.
     """
     browser = _default_browser_desktop_file()
     if browser is None:
         return False
     desktop_id, desktop_file = browser
-    if shutil.which("gio"):
-        cmd = ["gio", "launch", str(desktop_file), target_uri]
-    elif shutil.which("gtk-launch"):
-        cmd = ["gtk-launch", desktop_id, target_uri]
-    else:
-        return False
-    try:
-        return _launch_browser_cmd(cmd)
-    except OSError as exc:
-        log.warning("Could not launch the default browser for %s: %s", desktop_id, exc)
-        return False
+    for cmd in (
+        ["gio", "launch", str(desktop_file), target_uri],
+        ["gtk-launch", desktop_id, target_uri],
+    ):
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            if _launch_browser_cmd(cmd):
+                return True
+        except OSError as exc:
+            log.warning("Could not launch %s with %s: %s", desktop_id, cmd[0], exc)
+    return False
 
 
 def open_in_browser(path_or_url: Path | str) -> bool:

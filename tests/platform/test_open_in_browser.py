@@ -253,3 +253,48 @@ def test_finds_a_snap_or_flatpak_browser_the_session_leaves_out_of_data_dirs(
     assert start_cli.open_in_browser(FILE_URI) is True
 
     assert desktop.launched == [["gio", "launch", str(firefox), FILE_URI]]
+
+
+def test_skips_a_search_folder_that_cannot_be_read(
+    desktop: FakeDesktop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = tmp_path / "home-share"
+    real_is_file = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if path.is_relative_to(locked):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    chrome = desktop.add_browser("google-chrome.desktop")
+    desktop.answers[XDG_SETTINGS] = "google-chrome.desktop\n"
+
+    assert start_cli.open_in_browser(FILE_URI) is True
+
+    assert desktop.launched == [["gio", "launch", str(chrome), FILE_URI]]
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["exits-nonzero", "raises-oserror"])
+def test_tries_gtk_launch_when_gio_launch_fails(
+    desktop: FakeDesktop, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    desktop.missing = set()
+    desktop.failing = {"gio"}
+    chrome = desktop.add_browser("google-chrome.desktop")
+    desktop.answers[XDG_SETTINGS] = "google-chrome.desktop\n"
+
+    def launch(cmd: list[str], **_kwargs: Any) -> bool:
+        ok = desktop.launch(cmd)
+        if raises and not ok:
+            raise PermissionError(13, "Permission denied", cmd[0])
+        return ok
+
+    monkeypatch.setattr(start_cli, "_launch_browser_cmd", launch)
+
+    assert start_cli.open_in_browser(FILE_URI) is True
+
+    assert desktop.launched == [
+        ["gio", "launch", str(chrome), FILE_URI],
+        ["gtk-launch", "google-chrome.desktop", FILE_URI],
+    ]
